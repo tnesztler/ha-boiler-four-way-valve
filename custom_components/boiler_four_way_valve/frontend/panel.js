@@ -3,6 +3,8 @@
 const PLATFORM = "boiler_four_way_valve";
 const HEROES = ["current_command", "calculated_position"];
 const DETAILS = [
+  "schedule",
+  "presence",
   "temperature_difference",
   "outdoor_adjustment",
   "manual_position",
@@ -22,6 +24,12 @@ const FALLBACK = {
   outdoor_adjustment: "Outdoor adjustment",
   manual_position: "Manual position",
   max_position: "Maximum position",
+  schedule: "Schedule",
+  presence: "Presence",
+};
+const TEXT = {
+  schedule: { comfort: "Comfort", eco: "Eco" },
+  presence: { home: "Home", away: "Away" },
 };
 const LABEL_KEY =
   "component.boiler_four_way_valve.entity.climate.boiler_four_way_valve.state_attributes.";
@@ -121,11 +129,15 @@ class BoilerFourWayValvePanel extends HTMLElement {
     const details = document.createElement("div");
     details.className = "details";
     DETAILS.forEach((key) => {
+      const shown = formatValue(this._hass, state, key);
+      if (shown === null) {
+        return;
+      }
       const row = document.createElement("div");
       row.className = "detail";
       row.append(
         labeled("span", "k", attributeLabel(this._hass, key)),
-        labeled("span", "v", formatValue(this._hass, state, key)),
+        labeled("span", "v", shown),
       );
       details.append(row);
     });
@@ -154,6 +166,19 @@ function attributeLabel(hass, key) {
 }
 
 function formatValue(hass, state, key) {
+  if (TEXT[key]) {
+    const raw = state.attributes && state.attributes[key];
+    const fallback = raw == null ? "" : TEXT[key][raw];
+    if (!fallback) {
+      return null;
+    }
+    const full = `${LABEL_KEY}${key}.state.${raw}`;
+    const translated = hass && hass.localize ? hass.localize(full) : "";
+    if (translated && translated !== full) {
+      return translated;
+    }
+    return fallback;
+  }
   const value = asNumber(state.attributes && state.attributes[key]);
   if (value === null) {
     return "—";

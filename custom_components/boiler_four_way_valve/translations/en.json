@@ -3,9 +3,18 @@
     "climate": {
       "boiler_four_way_valve": {
         "state_attributes": {
-          "preset_mode": {
+          "presence": {
+            "name": "Presence",
             "state": {
-              "manual": "Manual"
+              "home": "Home",
+              "away": "Away"
+            }
+          },
+          "schedule": {
+            "name": "Schedule",
+            "state": {
+              "comfort": "Comfort",
+              "eco": "Eco"
             }
           },
           "calculated_position": {
@@ -64,7 +73,9 @@
   "config": {
     "error": {
       "invalid_temperature_range": "Minimum temperature must be lower than maximum temperature.",
-      "same_temperature_sensor": "The outdoor sensor must be a different entity from the indoor sensor."
+      "same_temperature_sensor": "The outdoor sensor must be a different entity from the indoor sensor.",
+      "temperature_out_of_range": "Comfort and eco must be inside the minimum and maximum temperature.",
+      "eco_above_comfort": "Eco must be at or below the comfort temperature."
     },
     "step": {
       "user": {
@@ -89,11 +100,11 @@
           "precision": "Display precision of the current temperature, usually 0.1 or 1.",
           "cover_entity_id": "Cover entity that moves the valve. Position 0 is closed and 100 is open.",
           "additional_cover_entity_ids": "Other covers in the same room. They receive the same position as the main cover.",
-          "min_cycle_duration": "Minimum time between automatic moves. Changes of mode, preset, or target skip this wait. Opening is still limited to the maximum increase. Set to 0 to disable the wait.",
+          "min_cycle_duration": "Minimum time between automatic moves. Changes of mode or target skip this wait. Opening is still limited to the maximum increase. Set to 0 to disable the wait.",
           "temperature_deadband": "The room may sit this far below the target without the valve opening further. At or above the target the valve follows the curve closed. 0 disables the band.",
           "max_position_increase": "Largest opening added in one move while the room is below the deadband. Closing is not limited. 100 lets the valve jump straight to the curve.",
           "emergency_position": "Position used when the indoor sensor has no numeric reading from the last 10 minutes. Outdoor trim and the maximum position still apply.",
-          "min_temp_change_step": "Ignore room-temperature changes smaller than this since the last move. 0 updates on every change. Mode, preset, and target changes still apply immediately.",
+          "min_temp_change_step": "Ignore room-temperature changes smaller than this since the last move. 0 updates on every change. Mode and target changes still apply immediately.",
           "position_tolerance": "Do not send a new position when the cover is already within this many percent of the target."
         }
       },
@@ -120,14 +131,26 @@
           "target_temp_step": "Step used when changing the target temperature."
         }
       },
-      "presets": {
-        "title": "Presets",
-        "description": "Manual is always available. It holds the valve at the Manual position and ignores the temperature maps. Leave another preset empty to hide it.",
+      "auto": {
+        "title": "Auto",
+        "description": "Auto follows this schedule and the people you select. Monday to Friday, comfort hours run from the weekday start until the end time. Saturday and Sunday use the weekend start. During those hours, someone in the home zone uses the comfort temperature, and everyone away uses eco. Outside those hours the target is eco even when someone is home. A person that is unknown does not change the target during the comfort hours. Set a start equal to the end to skip the setback on those days. Heat mode ignores the schedule and keeps the temperature you set.",
         "data": {
-          "home_temp": "Home",
-          "away_temp": "Away",
-          "comfort_temp": "Comfort",
-          "eco_temp": "Eco"
+          "person_entity_ids": "People",
+          "comfort_temp": "Comfort temperature",
+          "eco_temp": "Eco temperature",
+          "weekday_comfort_start": "Weekday comfort from",
+          "weekend_comfort_start": "Weekend comfort from",
+          "weekday_comfort_end": "Weekday comfort until",
+          "weekend_comfort_end": "Weekend comfort until"
+        },
+        "data_description": {
+          "person_entity_ids": "People whose home-zone geofence should count. Leave empty to follow the schedule as if someone were home.",
+          "comfort_temp": "Target during the comfort hours while someone is home.",
+          "eco_temp": "Target at night, and during the comfort hours while everyone selected is away.",
+          "weekday_comfort_start": "When comfort hours begin Monday through Friday. Before this, auto uses eco.",
+          "weekend_comfort_start": "When comfort hours begin on Saturday and Sunday.",
+          "weekday_comfort_end": "When comfort hours end Monday through Friday. Eco begins here, including if someone is still home.",
+          "weekend_comfort_end": "When comfort hours end on Saturday and Sunday."
         }
       }
     }
@@ -135,7 +158,9 @@
   "options": {
     "error": {
       "invalid_temperature_range": "Minimum temperature must be lower than maximum temperature.",
-      "same_temperature_sensor": "The outdoor sensor must be a different entity from the indoor sensor."
+      "same_temperature_sensor": "The outdoor sensor must be a different entity from the indoor sensor.",
+      "temperature_out_of_range": "Comfort and eco must be inside the minimum and maximum temperature.",
+      "eco_above_comfort": "Eco must be at or below the comfort temperature."
     },
     "step": {
       "init": {
@@ -143,7 +168,7 @@
           "cover": "Cover",
           "outdoor": "Outdoor temperature",
           "thermostat": "Temperature",
-          "presets": "Presets"
+          "auto": "Auto"
         }
       },
       "cover": {
@@ -167,11 +192,11 @@
           "precision": "Display precision of the current temperature, usually 0.1 or 1.",
           "cover_entity_id": "Cover entity that moves the valve. Position 0 is closed and 100 is open.",
           "additional_cover_entity_ids": "Other covers in the same room. They receive the same position as the main cover.",
-          "min_cycle_duration": "Minimum time between automatic moves. Changes of mode, preset, or target skip this wait. Opening is still limited to the maximum increase. Set to 0 to disable the wait.",
+          "min_cycle_duration": "Minimum time between automatic moves. Changes of mode or target skip this wait. Opening is still limited to the maximum increase. Set to 0 to disable the wait.",
           "temperature_deadband": "The room may sit this far below the target without the valve opening further. At or above the target the valve follows the curve closed. 0 disables the band.",
           "max_position_increase": "Largest opening added in one move while the room is below the deadband. Closing is not limited. 100 lets the valve jump straight to the curve.",
           "emergency_position": "Position used when the indoor sensor has no numeric reading from the last 10 minutes. Outdoor trim and the maximum position still apply.",
-          "min_temp_change_step": "Ignore room-temperature changes smaller than this since the last move. 0 updates on every change. Mode, preset, and target changes still apply immediately.",
+          "min_temp_change_step": "Ignore room-temperature changes smaller than this since the last move. 0 updates on every change. Mode and target changes still apply immediately.",
           "position_tolerance": "Do not send a new position when the cover is already within this many percent of the target."
         }
       },
@@ -198,14 +223,26 @@
           "target_temp_step": "Step used when changing the target temperature."
         }
       },
-      "presets": {
-        "title": "Presets",
-        "description": "Manual is always available. It holds the valve at the Manual position and ignores the temperature maps. Leave another preset empty to hide it.",
+      "auto": {
+        "title": "Auto",
+        "description": "Auto follows this schedule and the people you select. Monday to Friday, comfort hours run from the weekday start until the end time. Saturday and Sunday use the weekend start. During those hours, someone in the home zone uses the comfort temperature, and everyone away uses eco. Outside those hours the target is eco even when someone is home. A person that is unknown does not change the target during the comfort hours. Set a start equal to the end to skip the setback on those days. Heat mode ignores the schedule and keeps the temperature you set.",
         "data": {
-          "home_temp": "Home",
-          "away_temp": "Away",
-          "comfort_temp": "Comfort",
-          "eco_temp": "Eco"
+          "person_entity_ids": "People",
+          "comfort_temp": "Comfort temperature",
+          "eco_temp": "Eco temperature",
+          "weekday_comfort_start": "Weekday comfort from",
+          "weekend_comfort_start": "Weekend comfort from",
+          "weekday_comfort_end": "Weekday comfort until",
+          "weekend_comfort_end": "Weekend comfort until"
+        },
+        "data_description": {
+          "person_entity_ids": "People whose home-zone geofence should count. Leave empty to follow the schedule as if someone were home.",
+          "comfort_temp": "Target during the comfort hours while someone is home.",
+          "eco_temp": "Target at night, and during the comfort hours while everyone selected is away.",
+          "weekday_comfort_start": "When comfort hours begin Monday through Friday. Before this, auto uses eco.",
+          "weekend_comfort_start": "When comfort hours begin on Saturday and Sunday.",
+          "weekday_comfort_end": "When comfort hours end Monday through Friday. Eco begins here, including if someone is still home.",
+          "weekend_comfort_end": "When comfort hours end on Saturday and Sunday."
         }
       }
     }

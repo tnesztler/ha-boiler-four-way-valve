@@ -29,7 +29,7 @@ The default line is closed once the room is 0.2 °C above the target. At the tar
 
 ```yaml
 "-0.2": 0
-"0.0": 32
+"0.0": 26
 "0.3": 40
 "0.7": 52
 "1.2": 68
@@ -40,8 +40,8 @@ The default line is closed once the room is 0.2 °C above the target. At the tar
 | Target − current | Cover position |
 | --- | --- |
 | ≤ -0.2 | 0% closed |
-| -0.1 | 16% |
-| 0.0 | 32% |
+| -0.1 | 13% |
+| 0.0 | 26% |
 | 0.3 | 40% |
 | 0.5 | 46% |
 | 0.7 | 52% |
@@ -54,7 +54,7 @@ Example: target 21.0 °C, room 20.7 °C. The difference is 0.3, so the curve is 
 
 This curve is part of the integration. It is not a helper option, so installing a new version replaces it.
 
-`off` uses the lowest position in the map. With the default map that is **0%**, closed. While the mode stays `off`, a position you set on the cover yourself is left alone. Changing the mode, a preset, or the target temperature skips the wait between moves. An opening is still limited to the maximum increase. A closing move follows the curve in one step.
+`off` uses the lowest position in the map. With the default map that is **0%**, closed. While the mode stays `off`, a position you set on the cover yourself is left alone. Changing the mode or the target temperature skips the wait between moves. Auto does the same when the schedule or presence changes the setpoint. An opening is still limited to the maximum increase. A closing move follows the curve in one step.
 
 ## Deadband and slow opening
 
@@ -64,15 +64,15 @@ The curve is the opening the room is asking for. The command is that opening aft
 - While the room is below the target by at most the **temperature deadband** (default **0.3 °C**), the valve stays at its current opening. The first move in that band uses the opening the curve gives at the target, including the outdoor trim.
 - While the room is further below the target, the valve may open by at most the **maximum position increase** (default **5** points) per move. It takes the next step after each minimum cycle while the room stays that cold, without waiting for the temperature to change again. If the curve has fallen below the current opening, the valve closes to it in one move.
 
-A deadband of `0` follows the curve on every change. A maximum increase of `100` lets one move reach the curve. The minimum cycle still spaces automatic moves apart. Mode, preset, and target changes skip that wait, and the same open and close rules apply.
+A deadband of `0` follows the curve on every change. A maximum increase of `100` lets one move reach the curve. The minimum cycle still spaces automatic moves apart. Mode and target changes skip that wait, and so does a schedule or presence change in auto. The same open and close rules apply.
 
 ## Manual override
 
-**Manual position** is a slider from 0% to 100%, capped by the maximum position. In heat mode, set it to **15%** and the valve goes to 15%. The climate preset switches to **Manual**, and indoor and outdoor changes no longer move the valve. `calculated_position` still shows the opening the curve would ask for, including the outdoor trim. It is not capped by the ceiling, the deadband, or the slow open.
+**Manual position** is a slider from 0% to 100%, capped by the maximum position. In heat or auto mode, set it to **15%** and the valve goes to 15% and stays there. Indoor and outdoor changes no longer move the valve. `calculated_position` still shows the opening the curve would ask for, including the outdoor trim. It is not capped by the ceiling, the deadband, or the slow open.
 
-Choosing **Manual** without moving the slider commands whatever position the slider already shows. Choosing another preset, or changing the target temperature, leaves Manual and follows the maps again. `off` still closes the valve; with Manual still selected, heat mode returns to that position.
+`off` still closes the valve. The hold is remembered, so heat mode returns to that position. Setting the target temperature in heat mode leaves the hold and follows the maps again. Selecting auto also leaves the hold and uses the schedule.
 
-The slider, the preset, and the HVAC mode are restored after a restart.
+The slider, the hold, and the HVAC mode are restored after a restart.
 
 The climate action is `heating` while any cover is above that lowest position, and `idle` while it is at the closed position and the mode is `heat`.
 
@@ -111,11 +111,11 @@ Examples with the default curve, a 0.3 °C deadband, a maximum increase of 5, an
 
 | Indoor | Outdoor | Calculated | First command |
 | --- | --- | --- | --- |
-| At the target (32%) | 12 °C (-25) | 7% | 7% |
-| 0.3 °C below the target (40%) | 2 °C (+6) | 46% | 38% |
-| 2 °C or more below the target (100%) | -8 °C (+29) | 100% | 66%, then +5 per move |
+| At the target (26%) | 12 °C (-25) | 1% | 1% |
+| 0.3 °C below the target (40%) | 2 °C (+6) | 46% | 32% |
+| 2 °C or more below the target (100%) | -8 °C (+29) | 100% | 60%, then +5 per move |
 
-A mild afternoon trims the opening. At 12 °C with the room on the target the command is 7%, and at 15 °C the outdoor trim closes the valve. A cold outdoor temperature opens it further even when the room is briefly at the target, because the house is about to lose heat. Once the room is far enough above the target that the indoor curve is closed, that offset is not sent: the command is 0%, and `calculated_position` still shows the offset. If the outdoor sensor is missing, the indoor curve is used on its own. `off` does not apply the outdoor adjustment: the valve goes to the lowest indoor position, normally 0%.
+A mild afternoon trims the opening. At 12 °C with the room on the target the command is 1%, and at 15 °C the outdoor trim closes the valve. A cold outdoor temperature opens it further even when the room is briefly at the target, because the house is about to lose heat. Once the room is far enough above the target that the indoor curve is closed, that offset is not sent: the command is 0%, and `calculated_position` still shows the offset. If the outdoor sensor is missing, the indoor curve is used on its own. `off` does not apply the outdoor adjustment: the valve goes to the lowest indoor position, normally 0%.
 
 ## Maximum position
 
@@ -171,7 +171,7 @@ All of these can be changed later in the helper options.
 | Temperature sensor precision | `0.1` | How the current temperature is displayed |
 | Valve cover | | Cover whose position is the mixing valve. 0% no mixing, 100% one loop |
 | Additional valve covers | | More covers. They get the same position |
-| Minimum cycle duration | 2 minutes | Minimum time between automatic moves. Mode, preset, and target changes skip the wait. Opening is still limited to the maximum increase. `0` disables the wait |
+| Minimum cycle duration | 2 minutes | Minimum time between automatic moves. Mode and target changes skip the wait, and so does a schedule or presence change in auto. Opening is still limited to the maximum increase. `0` disables the wait |
 | Temperature deadband | `0.3` | Degrees the room may sit below the target without the valve opening further. `0` follows the curve |
 | Maximum position increase | `5` | Largest opening added in one move while the room is below the deadband. Closing is not limited. `100` jumps to the curve |
 | Maximum cover position | `100` | Safety ceiling on the command. `calculated_position` may read higher. `100` disables the limit |
@@ -197,13 +197,35 @@ On a restart, a reading from the last 10 minutes is used immediately, so the val
 | Maximum temperature | `35` | Highest target |
 | Target temperature step | `0.5` | Step of the target control |
 
-### Presets
+### Auto
 
-`manual`, `home`, `away`, `comfort`, and `eco`. Manual is always shown. A temperature preset without a temperature is hidden. Choosing no preset restores the target from before the preset.
+`auto` is a mode of its own. It sets the target from a daily comfort schedule and from who is home. People come from Home Assistant's People integration. The companion app's geofence reports whether each person is in the home zone, including a smaller zone inside the house.
 
-Target temperature, HVAC mode, preset, and manual position are restored after a restart.
+The comfort hours are **09:00–22:00** Monday through Friday and **07:00–22:00** on Saturday and Sunday. Outside that window the target is the **eco** temperature, even when someone is home. During the comfort hours:
 
-The climate entity also reports `current_command` (the position last sent to the valve, or the one ready to send), `calculated_position` (the curve after the outdoor trim, before the deadband, the slow open, and the ceiling), `manual_position`, `temperature_difference`, `outdoor_temperature`, `outdoor_adjustment`, and `max_position`. `outdoor_temperature` stays on the entity for checks and is not drawn on the thermostat panel. `cover_position` is the position the main cover is reporting. `valve_position` is the same value as `current_command`.
+- Someone home: the **comfort** temperature.
+- Everyone selected is away: the **eco** temperature.
+- A person that is unknown or unavailable is ignored. If nobody selected has a known location, the target stays where it is.
+
+With nobody selected, auto follows the schedule as if someone were home: comfort during the open hours, eco outside them. Set a start equal to the end to skip the setback on those days.
+
+The valve then uses the same curve, deadband, and slow open as heat mode. Dropping to eco closes the valve in one move once the room is at or above the new target. Raising to comfort opens it a few points at a time.
+
+Heat mode keeps the temperature you set and ignores the schedule. Changing the target while auto is selected does not stick; switch to heat to choose a temperature yourself. `off` closes the valve.
+
+| Option | Default | Description |
+| --- | --- | --- |
+| People | | Person entities. Anyone in the home zone can hold the comfort temperature |
+| Comfort temperature | `19` | Target during the comfort hours while someone is home |
+| Eco temperature | `16` | Target at night, and during the day while everyone selected is away |
+| Weekday comfort from | `09:00` | Start of the comfort hours Monday through Friday |
+| Weekend comfort from | `07:00` | Start of the comfort hours on Saturday and Sunday |
+| Weekday comfort until | `22:00` | End of the comfort hours Monday through Friday. Eco begins here, including if someone is home |
+| Weekend comfort until | `22:00` | End of the comfort hours on Saturday and Sunday |
+
+Target temperature, HVAC mode, manual hold, and manual position are restored after a restart. Auto reads the schedule and presence again before it moves the valve.
+
+The climate entity also reports `current_command` (the position last sent to the valve, or the one ready to send), `calculated_position` (the curve after the outdoor trim, before the deadband, the slow open, and the ceiling), `manual_position`, `temperature_difference`, `outdoor_temperature`, `outdoor_adjustment`, `presence` (`home` or `away`), `schedule` (`comfort` or `eco`), and `max_position`. `outdoor_temperature` stays on the entity for checks and is not drawn on the thermostat panel. `cover_position` is the position the main cover is reporting. `valve_position` is the same value as `current_command`.
 
 Five sensors record the same numbers so History and long-term statistics can graph them: **Current command**, **Calculated position**, **Temperature offset** (target minus indoor temperature), **Outdoor offset** (percent points added from the outdoor map), and **Maximum position**. Temperature offset is unknown while the indoor temperature is missing. Outdoor offset is unknown while the outdoor temperature is missing.
 

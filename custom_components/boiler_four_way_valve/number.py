@@ -56,7 +56,7 @@ def _slider_maximum(value: object) -> float:
 
 
 class ManualPositionNumber(NumberEntity):
-    """Position held while the climate preset is Manual."""
+    """Position held until the target temperature is set again."""
 
     _attr_has_entity_name = True
     _attr_translation_key = "manual_position"
@@ -110,7 +110,7 @@ class ManualPositionNumber(NumberEntity):
         self.async_write_ha_state()
 
     async def async_set_native_value(self, value: float) -> None:
-        """Hold this position. Heat mode moves the valve and selects Manual."""
+        """Hold this position until the target temperature is set again."""
         position = float(value)
         self._attr_native_value = position
         runtime = self._runtime()

@@ -23,8 +23,8 @@ import mapping  # noqa: E402
 CURVE = (
     (-1.0, 0),
     (-0.2, 0),
-    (-0.1, 16),
-    (0.0, 32),
+    (-0.1, 13),
+    (0.0, 26),
     (0.3, 40),
     (0.5, 46),
     (0.7, 52),
@@ -74,7 +74,7 @@ class MappingTests(unittest.TestCase):
             hvac_off=False,
         )
         self.assertEqual(difference, 0.0)
-        self.assertEqual(position, 32)
+        self.assertEqual(position, 26)
 
     def test_off_uses_the_lowest_position(self) -> None:
         position, difference = mapping.cover_position(
@@ -215,9 +215,9 @@ class OutdoorAndLimitTests(unittest.TestCase):
             outdoor_mapping=self.outdoor,
             max_position=100,
         )
-        self.assertEqual(indoor, 32)
+        self.assertEqual(indoor, 26)
         self.assertAlmostEqual(adjustment, -25)
-        self.assertEqual(position, 7)
+        self.assertEqual(position, 1)
 
     def test_cool_weather_adds_to_a_small_indoor_demand(self) -> None:
         indoor, difference = mapping.cover_position(
@@ -331,11 +331,11 @@ class ControlDecisionTests(unittest.TestCase):
         self.assertEqual(difference, 0.3)
         self.assertAlmostEqual(adjustment, 6)
         self.assertEqual(calculated, 46)
-        self.assertEqual(command, 38)
+        self.assertEqual(command, 32)
 
     def test_deadband_keeps_an_existing_opening(self) -> None:
         command, calculated, _, _ = self._positions(previous=22, current=20.8, target=21.0)
-        self.assertEqual(calculated, 43)
+        self.assertEqual(calculated, 41)
         self.assertEqual(command, 22)
 
     def test_outdoor_offset_alone_does_not_hold_the_valve_open(self) -> None:
@@ -393,8 +393,8 @@ class ControlDecisionTests(unittest.TestCase):
             previous=40,
         )
         self.assertEqual(difference, -0.1)
-        self.assertEqual(calculated, 22)
-        self.assertEqual(command, 22)
+        self.assertEqual(calculated, 19)
+        self.assertEqual(command, 19)
 
     def test_large_deficit_starts_from_the_holding_opening(self) -> None:
         command, calculated, difference, adjustment = self._positions(
@@ -405,7 +405,7 @@ class ControlDecisionTests(unittest.TestCase):
         self.assertEqual(difference, 2.0)
         self.assertAlmostEqual(adjustment, 29)
         self.assertEqual(calculated, 100)
-        self.assertEqual(command, 66)
+        self.assertEqual(command, 60)
 
     def test_a_cold_room_creeps_open_and_then_stops(self) -> None:
         previous = None
@@ -428,9 +428,9 @@ class ControlDecisionTests(unittest.TestCase):
             )
             if not owed:
                 break
-            self.assertEqual(command, (38 if previous is None else previous) + 5)
+            self.assertEqual(command, (32 if previous is None else previous) + 5)
             previous = command
-        self.assertEqual(commands, [43, 48, 52])
+        self.assertEqual(commands, [37, 42, 47, 52])
         self.assertFalse(
             mapping.another_step_owed(
                 command=52,
@@ -494,7 +494,7 @@ class ControlDecisionTests(unittest.TestCase):
             previous=10,
             deadband=0,
         )
-        self.assertEqual(calculated, 43)
+        self.assertEqual(calculated, 41)
         self.assertEqual(command, 15)
 
     def test_a_full_increase_reaches_the_curve_in_one_move(self) -> None:
@@ -553,7 +553,7 @@ class ControlDecisionTests(unittest.TestCase):
             target=20.0,
             outdoor=12,
         )
-        self.assertEqual(calculated, 7)
+        self.assertEqual(calculated, 1)
         self.assertAlmostEqual(adjustment, -25)
         self.assertEqual(command, 15)
 
@@ -602,6 +602,183 @@ class ControlDecisionTests(unittest.TestCase):
         self.assertIsNone(difference)
         self.assertEqual(calculated, 14)
         self.assertEqual(command, 0)
+
+
+class AutoScheduleTests(unittest.TestCase):
+    """Comfort hours, presence, and the next schedule boundary."""
+
+    def test_weekday_comfort_opens_at_nine(self) -> None:
+        weekday = datetime(2026, 12, 9, tzinfo=timezone.utc)
+        self.assertEqual(weekday.weekday(), 2)
+        self.assertEqual(mapping.DEFAULT_WEEKDAY_COMFORT_START, mapping.time(9, 0))
+        self.assertEqual(mapping.DEFAULT_WEEKEND_COMFORT_START, mapping.time(7, 0))
+        self.assertEqual(mapping.DEFAULT_WEEKDAY_COMFORT_END, mapping.time(22, 0))
+        self.assertEqual(mapping.DEFAULT_WEEKEND_COMFORT_END, mapping.time(22, 0))
+        self.assertFalse(self._period(weekday.replace(hour=8, minute=59)))
+        self.assertTrue(self._period(weekday.replace(hour=9, minute=0)))
+        self.assertTrue(self._period(weekday.replace(hour=21, minute=59)))
+        self.assertFalse(self._period(weekday.replace(hour=22, minute=0)))
+
+    def test_weekend_comfort_opens_at_seven(self) -> None:
+        saturday = datetime(2026, 12, 12, tzinfo=timezone.utc)
+        sunday = datetime(2026, 12, 13, tzinfo=timezone.utc)
+        self.assertEqual(saturday.weekday(), 5)
+        self.assertEqual(sunday.weekday(), 6)
+        self.assertFalse(self._period(saturday.replace(hour=6, minute=59)))
+        self.assertTrue(self._period(saturday.replace(hour=7, minute=0)))
+        self.assertTrue(self._period(sunday.replace(hour=8, minute=0)))
+        self.assertFalse(self._period(sunday.replace(hour=22, minute=0)))
+
+    def test_equal_clocks_skip_the_night_setback(self) -> None:
+        eight = mapping.time(8, 0)
+        self.assertTrue(mapping.comfort_window_open(mapping.time(3, 0), eight, eight))
+        self.assertIsNone(
+            mapping.next_schedule_change(
+                datetime(2026, 12, 9, 3, 0, tzinfo=timezone.utc),
+                eight,
+                eight,
+                eight,
+                eight,
+            )
+        )
+
+    def test_next_boundary_follows_the_day(self) -> None:
+        weekday = mapping.time(9, 0)
+        weekend = mapping.time(7, 0)
+        weekday_end = mapping.time(22, 0)
+        weekend_end = mapping.time(22, 0)
+        wednesday_morning = mapping.next_schedule_change(
+            datetime(2026, 12, 9, 8, 0, tzinfo=timezone.utc),
+            weekday,
+            weekend,
+            weekday_end,
+            weekend_end,
+        )
+        wednesday_evening = mapping.next_schedule_change(
+            datetime(2026, 12, 9, 9, 0, tzinfo=timezone.utc),
+            weekday,
+            weekend,
+            weekday_end,
+            weekend_end,
+        )
+        friday_night = mapping.next_schedule_change(
+            datetime(2026, 12, 11, 22, 0, tzinfo=timezone.utc),
+            weekday,
+            weekend,
+            weekday_end,
+            weekend_end,
+        )
+        sunday_night = mapping.next_schedule_change(
+            datetime(2026, 12, 13, 22, 0, tzinfo=timezone.utc),
+            weekday,
+            weekend,
+            weekday_end,
+            weekend_end,
+        )
+        self.assertEqual(
+            wednesday_morning, datetime(2026, 12, 9, 9, 0, tzinfo=timezone.utc)
+        )
+        self.assertEqual(
+            wednesday_evening, datetime(2026, 12, 9, 22, 0, tzinfo=timezone.utc)
+        )
+        self.assertEqual(
+            friday_night, datetime(2026, 12, 12, 7, 0, tzinfo=timezone.utc)
+        )
+        self.assertEqual(
+            sunday_night, datetime(2026, 12, 14, 9, 0, tzinfo=timezone.utc)
+        )
+
+    def _period(self, moment: datetime) -> bool:
+        return mapping.comfort_period_active(
+            moment,
+            mapping.DEFAULT_WEEKDAY_COMFORT_START,
+            mapping.DEFAULT_WEEKEND_COMFORT_START,
+            mapping.DEFAULT_WEEKDAY_COMFORT_END,
+            mapping.DEFAULT_WEEKEND_COMFORT_END,
+        )
+
+    def test_night_is_eco_even_when_someone_is_home(self) -> None:
+        setpoint, presence = mapping.auto_setpoint(
+            [("home", ["zone.home"])],
+            comfort=20,
+            eco=17,
+            comfort_period=False,
+        )
+        self.assertEqual(setpoint, 17)
+        self.assertEqual(presence, "home")
+
+    def test_day_at_home_keeps_comfort(self) -> None:
+        setpoint, presence = mapping.auto_setpoint(
+            [("kitchen", ["zone.kitchen", "zone.home"])],
+            comfort=20,
+            eco=17,
+            comfort_period=True,
+        )
+        self.assertEqual(setpoint, 20)
+        self.assertEqual(presence, "home")
+
+    def test_day_away_uses_eco(self) -> None:
+        setpoint, presence = mapping.auto_setpoint(
+            [("not_home", []), ("work", ["zone.work"])],
+            comfort=20,
+            eco=17,
+            comfort_period=True,
+        )
+        self.assertEqual(setpoint, 17)
+        self.assertEqual(presence, "away")
+
+    def test_unknown_people_do_not_change_a_daytime_target(self) -> None:
+        setpoint, presence = mapping.auto_setpoint(
+            [("unknown", None), ("unavailable", ["zone.home"])],
+            comfort=20,
+            eco=17,
+            comfort_period=True,
+        )
+        self.assertIsNone(setpoint)
+        self.assertIsNone(presence)
+
+    def test_one_known_person_still_counts_during_the_day(self) -> None:
+        home, presence = mapping.auto_setpoint(
+            [("unavailable", None), ("home", None)],
+            comfort=21,
+            eco=16,
+            comfort_period=True,
+        )
+        away, away_presence = mapping.auto_setpoint(
+            [("unknown", None), ("not_home", [])],
+            comfort=21,
+            eco=16,
+            comfort_period=True,
+        )
+        self.assertEqual((home, presence), (21, "home"))
+        self.assertEqual((away, away_presence), (16, "away"))
+
+    def test_night_uses_eco_when_nobody_has_a_known_location(self) -> None:
+        setpoint, presence = mapping.auto_setpoint(
+            [("unavailable", None)],
+            comfort=20,
+            eco=17,
+            comfort_period=False,
+        )
+        self.assertEqual(setpoint, 17)
+        self.assertIsNone(presence)
+
+    def test_no_selected_people_follow_the_schedule(self) -> None:
+        day, day_presence = mapping.auto_setpoint(
+            None, comfort=20, eco=17, comfort_period=True
+        )
+        night, night_presence = mapping.auto_setpoint(
+            None, comfort=20, eco=17, comfort_period=False
+        )
+        self.assertEqual(day, 20)
+        self.assertIsNone(day_presence)
+        self.assertEqual(night, 17)
+        self.assertIsNone(night_presence)
+
+    def test_clock_strings_parse(self) -> None:
+        self.assertEqual(mapping.parse_clock("06:00:00", mapping.time(0, 0)), mapping.time(6, 0))
+        self.assertEqual(mapping.parse_clock("22:30", mapping.time(0, 0)), mapping.time(22, 30))
+        self.assertEqual(mapping.parse_clock("nope", mapping.time(6, 0)), mapping.time(6, 0))
 
 
 if __name__ == "__main__":

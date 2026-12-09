@@ -1,7 +1,7 @@
 {
   "domain": "boiler_four_way_valve",
   "name": "Boiler Four-Way Valve",
-  "after_dependencies": [],
+  "after_dependencies": ["person"],
   "categories": ["helpers.calculate_value", "climate.thermostats_heating"],
   "codeowners": ["@tnesztler"],
   "config_flow": true,

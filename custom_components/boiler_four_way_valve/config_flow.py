@@ -13,6 +13,7 @@ from homeassistant.components.input_number import DOMAIN as INPUT_NUMBER_DOMAIN
 from homeassistant.components.number import DOMAIN as NUMBER_DOMAIN
 from homeassistant.components.sensor import DOMAIN as SENSOR_DOMAIN
 from homeassistant.const import CONF_NAME, DEGREE, PERCENTAGE
+from homeassistant.core import callback
 from homeassistant.helpers import selector
 from homeassistant.helpers.schema_config_entry_flow import (
     SchemaConfigFlowHandler,
@@ -23,7 +24,9 @@ from homeassistant.helpers.schema_config_entry_flow import (
 
 from .const import (
     CONF_ADDITIONAL_COVER_ENTITY_IDS,
+    CONF_COMFORT_TEMPERATURE,
     CONF_COVER_ENTITY_ID,
+    CONF_ECO_TEMPERATURE,
     CONF_EMERGENCY_POSITION,
     CONF_MAX_POSITION,
     CONF_MAX_POSITION_INCREASE,
@@ -32,19 +35,32 @@ from .const import (
     CONF_MIN_TEMP,
     CONF_MIN_TEMP_CHANGE_STEP,
     CONF_OUTDOOR_TEMPERATURE_SENSOR_ENTITY_ID,
+    CONF_PERSON_ENTITY_IDS,
     CONF_POSITION_TOLERANCE,
     CONF_PRECISION,
-    CONF_PRESETS,
     CONF_TARGET_TEMP_STEP,
     CONF_TEMPERATURE_DEADBAND,
     CONF_TEMPERATURE_SENSOR_ENTITY_ID,
+    CONF_WEEKDAY_COMFORT_END,
+    CONF_WEEKDAY_COMFORT_START,
+    CONF_WEEKEND_COMFORT_END,
+    CONF_WEEKEND_COMFORT_START,
+    DEFAULT_COMFORT_TEMPERATURE,
     DEFAULT_DEADBAND,
+    DEFAULT_ECO_TEMPERATURE,
     DEFAULT_EMERGENCY,
     DEFAULT_INCREASE,
     DEFAULT_MAX,
     DEFAULT_MIN_TEMP_CHANGE_STEP,
     DEFAULT_POSITION_TOLERANCE,
     DOMAIN,
+    RETIRED_PRESET_OPTIONS,
+)
+from .mapping import (
+    DEFAULT_WEEKDAY_COMFORT_END,
+    DEFAULT_WEEKDAY_COMFORT_START,
+    DEFAULT_WEEKEND_COMFORT_END,
+    DEFAULT_WEEKEND_COMFORT_START,
 )
 
 _TEMPERATURE_DOMAINS = [SENSOR_DOMAIN, NUMBER_DOMAIN, INPUT_NUMBER_DOMAIN]
@@ -177,16 +193,45 @@ THERMOSTAT_SCHEMA = vol.Schema(
     }
 )
 
-PRESETS_SCHEMA = vol.Schema(
+AUTO_SCHEMA = vol.Schema(
     {
-        vol.Optional(option): selector.NumberSelector(
+        vol.Optional(CONF_PERSON_ENTITY_IDS): selector.EntitySelector(
+            selector.EntitySelectorConfig(domain="person", multiple=True)
+        ),
+        vol.Required(
+            CONF_COMFORT_TEMPERATURE, default=DEFAULT_COMFORT_TEMPERATURE
+        ): selector.NumberSelector(
             selector.NumberSelectorConfig(
                 mode=selector.NumberSelectorMode.BOX,
                 unit_of_measurement=DEGREE,
                 step=0.1,
             )
-        )
-        for option in CONF_PRESETS.values()
+        ),
+        vol.Required(
+            CONF_ECO_TEMPERATURE, default=DEFAULT_ECO_TEMPERATURE
+        ): selector.NumberSelector(
+            selector.NumberSelectorConfig(
+                mode=selector.NumberSelectorMode.BOX,
+                unit_of_measurement=DEGREE,
+                step=0.1,
+            )
+        ),
+        vol.Required(
+            CONF_WEEKDAY_COMFORT_START,
+            default=DEFAULT_WEEKDAY_COMFORT_START.isoformat(),
+        ): selector.TimeSelector(),
+        vol.Required(
+            CONF_WEEKEND_COMFORT_START,
+            default=DEFAULT_WEEKEND_COMFORT_START.isoformat(),
+        ): selector.TimeSelector(),
+        vol.Required(
+            CONF_WEEKDAY_COMFORT_END,
+            default=DEFAULT_WEEKDAY_COMFORT_END.isoformat(),
+        ): selector.TimeSelector(),
+        vol.Required(
+            CONF_WEEKEND_COMFORT_END,
+            default=DEFAULT_WEEKEND_COMFORT_END.isoformat(),
+        ): selector.TimeSelector(),
     }
 )
 
@@ -236,6 +281,42 @@ async def async_validate_thermostat(
     return user_input
 
 
+async def async_validate_auto(
+    handler: Any, user_input: dict[str, Any]
+) -> dict[str, Any]:
+    """Keep eco at or below comfort, and both inside the allowed range."""
+    minimum = float(handler.options.get(CONF_MIN_TEMP, DEFAULT_MIN_TEMP))
+    maximum = float(handler.options.get(CONF_MAX_TEMP, DEFAULT_MAX_TEMP))
+    comfort = float(user_input[CONF_COMFORT_TEMPERATURE])
+    eco = float(user_input[CONF_ECO_TEMPERATURE])
+    if (
+        comfort < minimum
+        or comfort > maximum
+        or eco < minimum
+        or eco > maximum
+    ):
+        raise SchemaFlowError("temperature_out_of_range")
+    if eco > comfort:
+        raise SchemaFlowError("eco_above_comfort")
+    people = user_input.get(CONF_PERSON_ENTITY_IDS) or []
+    if isinstance(people, str):
+        people = [people]
+    user_input[CONF_PERSON_ENTITY_IDS] = [
+        entity_id
+        for entity_id in people
+        if isinstance(entity_id, str) and entity_id
+    ]
+    return user_input
+
+
+def _drop_retired_presets(options: Mapping[str, Any]) -> None:
+    """Drop home and away temperatures left over from presets."""
+    if not isinstance(options, dict):
+        return
+    for key in RETIRED_PRESET_OPTIONS:
+        options.pop(key, None)
+
+
 CONFIG_FLOW: dict[str, SchemaFlowFormStep | SchemaFlowMenuStep] = {
     "user": SchemaFlowFormStep(
         CONFIG_SCHEMA,
@@ -250,14 +331,16 @@ CONFIG_FLOW: dict[str, SchemaFlowFormStep | SchemaFlowMenuStep] = {
     "thermostat": SchemaFlowFormStep(
         THERMOSTAT_SCHEMA,
         validate_user_input=async_validate_thermostat,
-        next_step="presets",
+        next_step="auto",
     ),
-    "presets": SchemaFlowFormStep(PRESETS_SCHEMA),
+    "auto": SchemaFlowFormStep(
+        AUTO_SCHEMA, validate_user_input=async_validate_auto
+    ),
 }
 
 OPTIONS_FLOW: dict[str, SchemaFlowFormStep | SchemaFlowMenuStep] = {
     "init": SchemaFlowMenuStep(
-        options=["cover", "outdoor", "thermostat", "presets"]
+        options=["cover", "outdoor", "thermostat", "auto"]
     ),
     "cover": SchemaFlowFormStep(
         COVER_SCHEMA, validate_user_input=async_validate_cover
@@ -268,7 +351,9 @@ OPTIONS_FLOW: dict[str, SchemaFlowFormStep | SchemaFlowMenuStep] = {
     "thermostat": SchemaFlowFormStep(
         THERMOSTAT_SCHEMA, validate_user_input=async_validate_thermostat
     ),
-    "presets": SchemaFlowFormStep(PRESETS_SCHEMA),
+    "auto": SchemaFlowFormStep(
+        AUTO_SCHEMA, validate_user_input=async_validate_auto
+    ),
 }
 
 
@@ -281,3 +366,17 @@ class ConfigFlowHandler(SchemaConfigFlowHandler, domain=DOMAIN):
     def async_config_entry_title(self, options: Mapping[str, Any]) -> str:
         """Return the config entry title."""
         return cast(str, options[CONF_NAME]) if CONF_NAME in options else ""
+
+    @callback
+    def async_config_flow_finished(self, options: Mapping[str, Any]) -> None:
+        """Drop preset temperatures that auto mode does not use."""
+        _drop_retired_presets(options)
+
+    @callback
+    @staticmethod
+    def async_options_flow_finished(
+        hass: Any, options: Mapping[str, Any]
+    ) -> None:
+        """Drop preset temperatures that auto mode does not use."""
+        del hass
+        _drop_retired_presets(options)

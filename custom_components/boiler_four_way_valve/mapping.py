@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import datetime, time, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
@@ -30,7 +30,7 @@ OPEN_POSITION = 100
 # closed. Between these keys the opening is a straight line.
 DEFAULT_POSITION_MAPPING: dict[str, int] = {
     "-0.2": 0,
-    "0.0": 32,
+    "0.0": 26,
     "0.3": 40,
     "0.7": 52,
     "1.2": 68,
@@ -243,6 +243,176 @@ def apply_outdoor_and_limit(
         adjustment = adjustment_for_outdoor(outdoor_mapping, outdoor)
         raw += adjustment
     return limit_position(raw, max_position), adjustment
+
+
+HOME_ZONE_ENTITY_ID = "zone.home"
+PRESENCE_HOME = "home"
+PRESENCE_AWAY = "away"
+SCHEDULE_COMFORT = "comfort"
+SCHEDULE_ECO = "eco"
+DEFAULT_WEEKDAY_COMFORT_START = time(9, 0)
+DEFAULT_WEEKEND_COMFORT_START = time(7, 0)
+DEFAULT_WEEKDAY_COMFORT_END = time(22, 0)
+DEFAULT_WEEKEND_COMFORT_END = time(22, 0)
+_UNKNOWN_PERSON = frozenset({"unknown", "unavailable", ""})
+
+
+def person_at_home(state: str | None, in_zones: list[str] | None) -> bool | None:
+    """Return whether this person is inside the home zone.
+
+    ``None`` means the location is missing, unknown, or unavailable. A zone
+    list is the geofence: ``zone.home`` in that list means home, including
+    when the person is in a smaller zone inside the house. Without a zone
+    list, the state ``home`` means home.
+    """
+    if state is None or state in _UNKNOWN_PERSON:
+        return None
+    if in_zones is None:
+        return state == PRESENCE_HOME
+    return HOME_ZONE_ENTITY_ID in in_zones
+
+
+def parse_clock(value: object, default: time) -> time:
+    """Return a clock time from a config value, or ``default``."""
+    if isinstance(value, time):
+        return value.replace(microsecond=0)
+    if isinstance(value, str):
+        text = value.strip()
+        for fmt in ("%H:%M:%S", "%H:%M"):
+            try:
+                return datetime.strptime(text, fmt).time()
+            except ValueError:
+                continue
+        return default
+    if isinstance(value, dict):
+        try:
+            return time(
+                int(value.get("hour", value.get("hours", 0))),
+                int(value.get("minute", value.get("minutes", 0))),
+                int(value.get("second", value.get("seconds", 0))),
+            )
+        except (TypeError, ValueError):
+            return default
+    return default
+
+
+def comfort_window_open(moment: datetime | time, start: time, end: time) -> bool:
+    """Return True while one day's comfort window is open.
+
+    Equal start and end means comfort rules apply all day. A window that
+    crosses midnight still counts. The end clock belongs to the eco hours:
+    22:00 closes a window that opened that morning.
+    """
+    clock = _as_clock(moment)
+    start_clock = _as_clock(start)
+    end_clock = _as_clock(end)
+    if start_clock == end_clock:
+        return True
+    if start_clock < end_clock:
+        return start_clock <= clock < end_clock
+    return clock >= start_clock or clock < end_clock
+
+
+def comfort_period_active(
+    moment: datetime,
+    weekday_start: time,
+    weekend_start: time,
+    weekday_end: time,
+    weekend_end: time,
+) -> bool:
+    """Return True during the comfort hours for this weekday or weekend."""
+    return comfort_window_open(
+        moment,
+        _clock_for_day(moment, weekday_start, weekend_start),
+        _clock_for_day(moment, weekday_end, weekend_end),
+    )
+
+
+def next_schedule_change(
+    now: datetime,
+    weekday_start: time,
+    weekend_start: time,
+    weekday_end: time,
+    weekend_end: time,
+) -> datetime | None:
+    """Return the next local time a comfort window opens or closes.
+
+    ``None`` means every upcoming day has matching start and end clocks, so
+    there is no boundary to wait for.
+    """
+    for offset in range(8):
+        day = now + timedelta(days=offset)
+        start_clock = _clock_for_day(day, weekday_start, weekend_start)
+        end_clock = _clock_for_day(day, weekday_end, weekend_end)
+        if start_clock == end_clock:
+            continue
+        upcoming: list[datetime] = []
+        for clock in (start_clock, end_clock):
+            candidate = day.replace(
+                hour=clock.hour,
+                minute=clock.minute,
+                second=clock.second,
+                microsecond=0,
+            )
+            if candidate > now:
+                upcoming.append(candidate)
+        if upcoming:
+            return min(upcoming)
+    return None
+
+
+def _clock_for_day(moment: datetime, weekday: time, weekend: time) -> time:
+    """Return the weekend clock on Saturday and Sunday, otherwise the weekday one."""
+    if moment.weekday() >= 5:
+        return _as_clock(weekend)
+    return _as_clock(weekday)
+
+
+def _as_clock(value: datetime | time) -> time:
+    """Drop the date and timezone, leaving the clock time."""
+    return time(value.hour, value.minute, value.second)
+
+
+def auto_setpoint(
+    people: list[tuple[str | None, list[str] | None]] | None,
+    *,
+    comfort: float,
+    eco: float,
+    comfort_period: bool,
+) -> tuple[float | None, str | None]:
+    """Return the auto target and whether anyone is home.
+
+    Outside the comfort hours the target is eco, including when someone is
+    home. During those hours, anyone home selects comfort and every known
+    person away selects eco. Unknown people during the comfort hours keep
+    the current target. ``people`` is ``None`` when nobody was selected:
+    the schedule then uses comfort by day and eco at night.
+    """
+    presence = None if people is None else _presence(people)
+    if not comfort_period:
+        return eco, presence
+    if people is None or presence == PRESENCE_HOME:
+        return comfort, presence
+    if presence == PRESENCE_AWAY:
+        return eco, presence
+    return None, None
+
+
+def _presence(
+    people: list[tuple[str | None, list[str] | None]],
+) -> str | None:
+    """Return home when anyone is home, away when every known person is out."""
+    known = False
+    for state, zones in people:
+        at_home = person_at_home(state, zones)
+        if at_home is None:
+            continue
+        known = True
+        if at_home:
+            return PRESENCE_HOME
+    if not known:
+        return None
+    return PRESENCE_AWAY
 
 
 def another_step_owed(

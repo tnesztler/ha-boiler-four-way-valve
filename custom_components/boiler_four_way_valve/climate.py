@@ -6,17 +6,23 @@ picks a point on a curve, outdoor temperature trims it, and a safety ceiling
 can stop the command from going any higher. A ceiling of 100% disables that
 limit. Near the target the valve holds its position. It opens a few points at
 a time and closes as soon as the room is warm enough.
-The Manual preset holds a chosen position instead of following the maps.
+Auto mode follows a comfort schedule and who is home. During the comfort
+hours, someone home keeps the comfort temperature and an empty house uses
+eco. Outside those hours the target is eco even when someone is home.
+Heat mode keeps the temperature you set. A manual position holds the valve
+still until that temperature changes.
 """
 
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta
+from datetime import datetime, time as dt_time, timedelta
 import logging
 import math
 import time
 from typing import Any
+
+import voluptuous as vol
 
 from homeassistant.components.climate import (
     ClimateEntity,
@@ -27,7 +33,6 @@ from homeassistant.components.climate import (
 from homeassistant.components.climate.const import (
     ATTR_CURRENT_TEMPERATURE,
     ATTR_PRESET_MODE,
-    PRESET_NONE,
 )
 from homeassistant.components.cover import (
     ATTR_CURRENT_POSITION,
@@ -58,7 +63,10 @@ from homeassistant.core import (
 )
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
-from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.helpers.event import (
+    async_track_point_in_time,
+    async_track_state_change_event,
+)
 from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.util import dt as dt_util
 
@@ -66,10 +74,15 @@ from .const import (
     ATTR_CALCULATED_POSITION,
     ATTR_CURRENT_COMMAND,
     ATTR_INDOOR_TEMPERATURE_AT,
+    ATTR_MANUAL_HOLD,
     ATTR_MANUAL_POSITION,
     ATTR_OUTDOOR_TEMPERATURE_AT,
+    ATTR_PRESENCE,
+    ATTR_SCHEDULE,
     CONF_ADDITIONAL_COVER_ENTITY_IDS,
+    CONF_COMFORT_TEMPERATURE,
     CONF_COVER_ENTITY_ID,
+    CONF_ECO_TEMPERATURE,
     CONF_EMERGENCY_POSITION,
     CONF_MAX_POSITION,
     CONF_MAX_POSITION_INCREASE,
@@ -78,13 +91,19 @@ from .const import (
     CONF_MIN_TEMP,
     CONF_MIN_TEMP_CHANGE_STEP,
     CONF_OUTDOOR_TEMPERATURE_SENSOR_ENTITY_ID,
+    CONF_PERSON_ENTITY_IDS,
     CONF_POSITION_TOLERANCE,
     CONF_PRECISION,
-    CONF_PRESETS,
     CONF_TARGET_TEMP_STEP,
     CONF_TEMPERATURE_DEADBAND,
     CONF_TEMPERATURE_SENSOR_ENTITY_ID,
+    CONF_WEEKDAY_COMFORT_END,
+    CONF_WEEKDAY_COMFORT_START,
+    CONF_WEEKEND_COMFORT_END,
+    CONF_WEEKEND_COMFORT_START,
+    DEFAULT_COMFORT_TEMPERATURE,
     DEFAULT_DEADBAND,
+    DEFAULT_ECO_TEMPERATURE,
     DEFAULT_EMERGENCY,
     DEFAULT_INCREASE,
     DEFAULT_MAX,
@@ -101,15 +120,29 @@ from .device import device_info_for_cover
 from .mapping import (
     DEFAULT_OUTDOOR_ADJUSTMENT,
     DEFAULT_POSITION_MAPPING,
+    DEFAULT_WEEKDAY_COMFORT_END,
+    DEFAULT_WEEKDAY_COMFORT_START,
+    DEFAULT_WEEKEND_COMFORT_END,
+    DEFAULT_WEEKEND_COMFORT_START,
+    PRESENCE_AWAY,
+    PRESENCE_HOME,
+    SCHEDULE_COMFORT,
+    SCHEDULE_ECO,
     SENSOR_HOLD_SECONDS,
     another_step_owed,
+    auto_setpoint,
+    comfort_period_active,
     fresh_stored_reading,
+    next_schedule_change,
+    parse_clock,
     parse_outdoor_adjustment,
     parse_position_mapping,
     reading_is_fresh,
     to_cover_percent,
     valve_positions,
 )
+
+_ATTR_IN_ZONES = "in_zones"
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -192,11 +225,33 @@ async def async_setup_entry(
                     ),
                 ),
                 unit=hass.config.units.temperature_unit,
-                presets={
-                    preset: options[option]
-                    for preset, option in CONF_PRESETS.items()
-                    if option in options and options[option] is not None
-                },
+                comfort_temperature=_configured_temperature(
+                    options.get(CONF_COMFORT_TEMPERATURE, DEFAULT_COMFORT_TEMPERATURE),
+                    DEFAULT_COMFORT_TEMPERATURE,
+                ),
+                eco_temperature=_configured_temperature(
+                    options.get(CONF_ECO_TEMPERATURE, DEFAULT_ECO_TEMPERATURE),
+                    DEFAULT_ECO_TEMPERATURE,
+                ),
+                weekday_comfort_start=parse_clock(
+                    options.get(CONF_WEEKDAY_COMFORT_START),
+                    DEFAULT_WEEKDAY_COMFORT_START,
+                ),
+                weekend_comfort_start=parse_clock(
+                    options.get(CONF_WEEKEND_COMFORT_START),
+                    DEFAULT_WEEKEND_COMFORT_START,
+                ),
+                weekday_comfort_end=parse_clock(
+                    options.get(CONF_WEEKDAY_COMFORT_END),
+                    DEFAULT_WEEKDAY_COMFORT_END,
+                ),
+                weekend_comfort_end=parse_clock(
+                    options.get(CONF_WEEKEND_COMFORT_END),
+                    DEFAULT_WEEKEND_COMFORT_END,
+                ),
+                person_entity_ids=_person_entity_ids(
+                    registry, options.get(CONF_PERSON_ENTITY_IDS)
+                ),
             )
         ]
     )
@@ -228,6 +283,44 @@ def _config_float(value: object, default: float) -> float:
     return number
 
 
+def _configured_temperature(value: object, default: float) -> float:
+    """Return a finite setpoint, or ``default``."""
+    return _config_float(value, default)
+
+
+def _person_entity_ids(registry: er.EntityRegistry, value: object) -> list[str]:
+    """Return the person entities auto mode should follow."""
+    if isinstance(value, str):
+        raw: list[object] = [value]
+    elif isinstance(value, list):
+        raw = list(value)
+    else:
+        raw = []
+    people: list[str] = []
+    seen: set[str] = set()
+    for entity_id in raw:
+        if not isinstance(entity_id, str) or not entity_id:
+            continue
+        try:
+            validated = er.async_validate_entity_id(registry, entity_id)
+        except vol.Invalid:
+            _LOGGER.warning(
+                "Person %s is not available; auto mode will ignore it",
+                entity_id,
+            )
+            continue
+        if not validated.startswith("person."):
+            _LOGGER.warning(
+                "Entity %s is not a person; auto mode will ignore it",
+                validated,
+            )
+            continue
+        if validated not in seen:
+            seen.add(validated)
+            people.append(validated)
+    return people
+
+
 def _duration(value: object) -> timedelta | None:
     """Return a positive duration stored by the duration selector."""
     if not isinstance(value, dict) or not value:
@@ -249,7 +342,7 @@ class BoilerFourWayValveClimate(ClimateEntity, RestoreEntity):
 
     _attr_should_poll = False
     _attr_has_entity_name = False
-    _attr_hvac_modes = [HVACMode.HEAT, HVACMode.OFF]
+    _attr_hvac_modes = [HVACMode.HEAT, HVACMode.AUTO, HVACMode.OFF]
 
     def __init__(
         self,
@@ -274,7 +367,13 @@ class BoilerFourWayValveClimate(ClimateEntity, RestoreEntity):
         deadband: float,
         max_position_increase: float,
         unit: UnitOfTemperature,
-        presets: dict[str, float],
+        comfort_temperature: float,
+        eco_temperature: float,
+        weekday_comfort_start: dt_time,
+        weekend_comfort_start: dt_time,
+        weekday_comfort_end: dt_time,
+        weekend_comfort_end: dt_time,
+        person_entity_ids: list[str],
     ) -> None:
         """Initialize the climate entity."""
         self._attr_name = name
@@ -283,12 +382,7 @@ class BoilerFourWayValveClimate(ClimateEntity, RestoreEntity):
         self._attr_device_info = device_info_for_cover(hass, cover_entity_id)
         self._attr_translation_key = "boiler_four_way_valve"
 
-        self._attr_supported_features = (
-            ClimateEntityFeature.TARGET_TEMPERATURE
-            | ClimateEntityFeature.PRESET_MODE
-        )
-        self._attr_preset_modes = [PRESET_NONE, PRESET_MANUAL, *presets]
-        self._attr_preset_mode = PRESET_NONE
+        self._attr_supported_features = ClimateEntityFeature.TARGET_TEMPERATURE
 
         if min_temp is not None:
             self._attr_min_temp = min_temp
@@ -315,13 +409,15 @@ class BoilerFourWayValveClimate(ClimateEntity, RestoreEntity):
         self._position_tolerance = position_tolerance
         self._deadband = deadband
         self._max_position_increase = max_position_increase
-        self._presets = presets
-        self._presets_inv = {
-            temperature: preset for preset, temperature in presets.items()
-        }
+        self._comfort_temperature = comfort_temperature
+        self._eco_temperature = eco_temperature
+        self._weekday_comfort_start = weekday_comfort_start
+        self._weekend_comfort_start = weekend_comfort_start
+        self._weekday_comfort_end = weekday_comfort_end
+        self._weekend_comfort_end = weekend_comfort_end
+        self._person_entity_ids = person_entity_ids
 
         self._target_temp: float | None = None
-        self._saved_target_temp: float | None = None
         self._current_temp: float | None = None
         self._outdoor_temp: float | None = None
         self._indoor_seen_at: float | None = None
@@ -334,6 +430,11 @@ class BoilerFourWayValveClimate(ClimateEntity, RestoreEntity):
         self._last_outdoor_adjustment: float | None = None
         self._last_outdoor_at_update: float | None = None
         self._hvac_mode: HVACMode | None = None
+        self._presence: str | None = None
+        self._schedule: str | None = None
+        self._comfort_period = False
+        self._manual_hold = False
+        self._schedule_unsub: Any = None
         self._commanded_position: int | None = None
         self._calculated_position: int | None = None
         self._next_command: int | None = None
@@ -350,7 +451,7 @@ class BoilerFourWayValveClimate(ClimateEntity, RestoreEntity):
         self._hold_expiry: asyncio.Task[None] | None = None
 
     async def async_added_to_hass(self) -> None:
-        """Restore state, then subscribe to the sensor and the covers."""
+        """Restore state, then subscribe to the sensors, people, and covers."""
         await super().async_added_to_hass()
 
         temperature_sensors = [self._temp_sensor_entity_id]
@@ -368,8 +469,18 @@ class BoilerFourWayValveClimate(ClimateEntity, RestoreEntity):
                 self.hass, self._cover_entity_ids, self._async_cover_changed
             )
         )
+        if self._person_entity_ids:
+            self.async_on_remove(
+                async_track_state_change_event(
+                    self.hass,
+                    self._person_entity_ids,
+                    self._async_person_changed,
+                )
+            )
 
         await self._async_restore()
+        self._apply_auto_target()
+        self._arm_comfort_schedule()
         self._publish_manual_position()
         self._read_current_temperature(announce=False)
         self._read_outdoor_temperature()
@@ -386,9 +497,10 @@ class BoilerFourWayValveClimate(ClimateEntity, RestoreEntity):
         self._publish_tracked()
 
     async def async_will_remove_from_hass(self) -> None:
-        """Cancel a cover move that is waiting out the cycle time."""
+        """Cancel a cover move and the comfort-schedule timer."""
         self._cancel_pending()
         self._cancel_hold_expiry()
+        self._cancel_comfort_schedule()
         await super().async_will_remove_from_hass()
 
     @callback
@@ -405,17 +517,18 @@ class BoilerFourWayValveClimate(ClimateEntity, RestoreEntity):
         """
         self._read_current_temperature(announce=False)
         self._read_outdoor_temperature()
+        self._apply_auto_target()
+        self._arm_comfort_schedule()
         await self._async_control_heating(force=True)
         self.async_write_ha_state()
 
     async def _async_restore(self) -> None:
-        """Restore the target, mode, and preset from the previous run."""
+        """Restore the target, mode, and manual hold from the previous run."""
         last_state = await self.async_get_last_state()
         if last_state is not None:
             raw_temperature = last_state.attributes.get(ATTR_TEMPERATURE)
             if raw_temperature is not None:
                 self._target_temp = float(raw_temperature)
-                self._saved_target_temp = self._target_temp
 
             if last_state.state not in (None, STATE_UNKNOWN, STATE_UNAVAILABLE, ""):
                 try:
@@ -424,10 +537,11 @@ class BoilerFourWayValveClimate(ClimateEntity, RestoreEntity):
                     self._hvac_mode = HVACMode.OFF
 
             preset = last_state.attributes.get(ATTR_PRESET_MODE)
-            if preset in (self.preset_modes or []):
-                self._attr_preset_mode = preset
-                if preset != PRESET_NONE and preset in self._presets:
-                    self._target_temp = self._presets[preset]
+            if (
+                last_state.attributes.get(ATTR_MANUAL_HOLD) is True
+                or preset == PRESET_MANUAL
+            ):
+                self._manual_hold = True
 
             raw_position = last_state.attributes.get(ATTR_MANUAL_POSITION)
             if (
@@ -455,7 +569,6 @@ class BoilerFourWayValveClimate(ClimateEntity, RestoreEntity):
 
         if self._target_temp is None:
             self._target_temp = self.min_temp
-            self._saved_target_temp = self._target_temp
         if self._hvac_mode not in self.hvac_modes:
             self._hvac_mode = HVACMode.OFF
 
@@ -491,12 +604,18 @@ class BoilerFourWayValveClimate(ClimateEntity, RestoreEntity):
         return self._hvac_mode
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
-        """Set the HVAC mode and move the cover immediately."""
+        """Set the HVAC mode and move the cover immediately.
+
+        Auto drops a manual hold and takes the home or away setpoint.
+        """
         if hvac_mode not in self.hvac_modes:
             raise ValueError(
                 f"Unsupported HVAC mode {hvac_mode}. Expected one of {self.hvac_modes}"
             )
         self._hvac_mode = hvac_mode
+        if hvac_mode == HVACMode.AUTO:
+            self._manual_hold = False
+        self._apply_auto_target()
         await self._async_control_heating(force=True)
         self.async_write_ha_state()
 
@@ -520,7 +639,14 @@ class BoilerFourWayValveClimate(ClimateEntity, RestoreEntity):
         return self._target_temp
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
-        """Set a new target temperature and move the cover immediately."""
+        """Set a new target temperature and move the cover immediately.
+
+        Auto keeps the comfort or eco setpoint from the schedule. Heat mode
+        leaves a manual hold and follows the maps at this temperature.
+        """
+        if self._hvac_mode == HVACMode.AUTO:
+            self.async_write_ha_state()
+            return
         temperature = kwargs.get(ATTR_TEMPERATURE)
         if isinstance(temperature, bool) or not isinstance(temperature, (int, float)):
             return
@@ -530,38 +656,115 @@ class BoilerFourWayValveClimate(ClimateEntity, RestoreEntity):
                 f"Temperature {target} is outside {self.min_temp}–{self.max_temp}"
             )
 
-        preset = self._presets_inv.get(target, PRESET_NONE)
-        if self._attr_preset_mode == PRESET_NONE and preset == PRESET_NONE:
-            self._saved_target_temp = target
-        self._attr_preset_mode = preset
+        self._manual_hold = False
         self._target_temp = target
         await self._async_control_heating(force=True)
         self.async_write_ha_state()
 
-    async def async_set_preset_mode(self, preset_mode: str) -> None:
-        """Apply a preset temperature, or restore the previous target."""
-        if preset_mode not in (self.preset_modes or []):
-            raise ValueError(
-                f"Unsupported preset {preset_mode}. Expected one of {self.preset_modes}"
-            )
-        if preset_mode == self._attr_preset_mode:
-            return
-
-        if preset_mode == PRESET_MANUAL:
-            if self._attr_preset_mode == PRESET_NONE:
-                self._saved_target_temp = self._target_temp
-            self._attr_preset_mode = PRESET_MANUAL
-        elif preset_mode == PRESET_NONE:
-            self._attr_preset_mode = PRESET_NONE
-            self._target_temp = self._saved_target_temp
-        else:
-            if self._attr_preset_mode == PRESET_NONE:
-                self._saved_target_temp = self._target_temp
-            self._attr_preset_mode = preset_mode
-            self._target_temp = self._presets[preset_mode]
-
-        await self._async_control_heating(force=True)
+    async def _async_person_changed(self, event: Event[EventStateChangedData]) -> None:
+        """Apply comfort or eco when a selected person moves."""
+        del event
+        if self._apply_auto_target() and not self._manual_active:
+            await self._async_control_heating(force=True)
         self.async_write_ha_state()
+
+    def _apply_auto_target(self) -> bool:
+        """Store presence and the schedule, and in auto mode the setpoint.
+
+        Returns True when the target temperature changed.
+        """
+        presence, setpoint = self._presence_setpoint()
+        if presence is not None:
+            self._presence = presence
+        if self._hvac_mode != HVACMode.AUTO or setpoint is None:
+            return False
+        setpoint = self._clamp_setpoint(setpoint)
+        if self._target_temp == setpoint:
+            return False
+        self._target_temp = setpoint
+        if not self._comfort_period:
+            reason = "eco hours"
+        elif self._presence == PRESENCE_HOME:
+            reason = "someone is home during the comfort hours"
+        elif self._presence == PRESENCE_AWAY:
+            reason = "everyone is away"
+        else:
+            reason = "no people are selected, using the comfort temperature"
+        _LOGGER.info("Auto target is %s °C; %s", setpoint, reason)
+        return True
+
+    def _presence_setpoint(self) -> tuple[str | None, float | None]:
+        """Return presence and the setpoint the schedule selects.
+
+        During the comfort hours, unknown people leave the setpoint unset so
+        the current target stays. Eco hours always select the eco temperature.
+        With nobody selected, comfort hours use the comfort temperature.
+        """
+        comfort, eco = self._comfort_and_eco()
+        period = comfort_period_active(
+            dt_util.now(),
+            self._weekday_comfort_start,
+            self._weekend_comfort_start,
+            self._weekday_comfort_end,
+            self._weekend_comfort_end,
+        )
+        self._comfort_period = period
+        people: list[tuple[str | None, list[str] | None]] | None = None
+        if self._person_entity_ids:
+            people = [
+                _person_zones(self.hass.states.get(entity_id))
+                for entity_id in self._person_entity_ids
+            ]
+        setpoint, presence = auto_setpoint(
+            people, comfort=comfort, eco=eco, comfort_period=period
+        )
+        if setpoint is not None:
+            away = presence == PRESENCE_AWAY
+            self._schedule = (
+                SCHEDULE_ECO if not period or away else SCHEDULE_COMFORT
+            )
+        return presence, setpoint
+
+    def _comfort_and_eco(self) -> tuple[float, float]:
+        """Return the setpoints, with eco kept at or below comfort."""
+        comfort = self._clamp_setpoint(self._comfort_temperature)
+        eco = min(comfort, self._clamp_setpoint(self._eco_temperature))
+        return comfort, eco
+
+    def _arm_comfort_schedule(self) -> None:
+        """Wake when the comfort window next opens or closes."""
+        self._cancel_comfort_schedule()
+        when = next_schedule_change(
+            dt_util.now(),
+            self._weekday_comfort_start,
+            self._weekend_comfort_start,
+            self._weekday_comfort_end,
+            self._weekend_comfort_end,
+        )
+        if when is None:
+            return
+        self._schedule_unsub = async_track_point_in_time(
+            self.hass, self._async_schedule_boundary, when
+        )
+
+    def _cancel_comfort_schedule(self) -> None:
+        """Cancel the wait for the next comfort boundary."""
+        unsub = self._schedule_unsub
+        if unsub is not None:
+            unsub()
+            self._schedule_unsub = None
+
+    async def _async_schedule_boundary(self, _now: datetime) -> None:
+        """Apply eco or comfort at a schedule boundary, then wait for the next."""
+        self._schedule_unsub = None
+        self._arm_comfort_schedule()
+        if self._apply_auto_target() and not self._manual_active:
+            await self._async_control_heating(force=True)
+        self.async_write_ha_state()
+
+    def _clamp_setpoint(self, value: float) -> float:
+        """Keep a setpoint inside the climate range."""
+        return min(self.max_temp, max(self.min_temp, float(value)))
 
     def _restore_sensor_reading(
         self, temperature: Any, stamp: Any, *, indoor: bool
@@ -584,9 +787,9 @@ class BoilerFourWayValveClimate(ClimateEntity, RestoreEntity):
         self._outdoor_seen_wall = seen
 
     @property
-    def extra_state_attributes(self) -> dict[str, int | float | str]:
+    def extra_state_attributes(self) -> dict[str, int | float | str | bool]:
         """Return the command, the map opening, and the temperature difference."""
-        attributes: dict[str, int | float | str] = {}
+        attributes: dict[str, int | float | str | bool] = {}
         command = self._commanded_position
         if command is None:
             command = self._next_command
@@ -610,6 +813,12 @@ class BoilerFourWayValveClimate(ClimateEntity, RestoreEntity):
             )
         if self._last_outdoor_adjustment is not None:
             attributes["outdoor_adjustment"] = self._last_outdoor_adjustment
+        if self._presence in (PRESENCE_HOME, PRESENCE_AWAY):
+            attributes[ATTR_PRESENCE] = self._presence
+        if self._schedule in (SCHEDULE_COMFORT, SCHEDULE_ECO):
+            attributes[ATTR_SCHEDULE] = self._schedule
+        if self._manual_hold:
+            attributes[ATTR_MANUAL_HOLD] = True
         attributes[ATTR_MANUAL_POSITION] = self._manual_position
         attributes["max_position"] = self._max_position
         return attributes
@@ -617,21 +826,20 @@ class BoilerFourWayValveClimate(ClimateEntity, RestoreEntity):
     async def async_set_manual_position(self, position: float) -> None:
         """Hold this position and stop following the temperature maps.
 
-        ``off`` still keeps the valve closed. The position is applied when the
-        mode is switched back to heat.
+        ``off`` still keeps the valve closed. The position is applied in heat
+        or auto. Setting the target temperature in heat mode follows the maps
+        again. Selecting auto also leaves the hold.
         """
         self._manual_position = float(position)
-        if self._attr_preset_mode == PRESET_NONE:
-            self._saved_target_temp = self._target_temp
-        self._attr_preset_mode = PRESET_MANUAL
+        self._manual_hold = True
         if self._hvac_mode != HVACMode.OFF:
             await self._async_control_heating(force=True)
         self.async_write_ha_state()
 
     @property
     def _manual_active(self) -> bool:
-        """Return True while the Manual preset is selected."""
-        return self._attr_preset_mode == PRESET_MANUAL
+        """Return True while a manual position is holding the valve."""
+        return self._manual_hold
 
     def _publish_manual_position(self) -> None:
         """Share the restored override with the position slider."""
@@ -1135,6 +1343,16 @@ class BoilerFourWayValveClimate(ClimateEntity, RestoreEntity):
         finally:
             if self._pending_update is asyncio.current_task():
                 self._pending_update = None
+
+
+def _person_zones(state: State | None) -> tuple[str | None, list[str] | None]:
+    """Return a person's state and home-zone geofence list."""
+    if state is None:
+        return None, None
+    raw = state.attributes.get(_ATTR_IN_ZONES)
+    if not isinstance(raw, list):
+        return state.state, None
+    return state.state, [zone for zone in raw if isinstance(zone, str)]
 
 
 def _supports_set_position(state: State) -> bool:
