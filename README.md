@@ -219,8 +219,8 @@ Heat mode keeps the temperature you set and ignores the schedule. Changing the t
 | Comfort temperature | `19` | Target during the comfort hours while someone is home |
 | Eco temperature | `16` | Target at night, and during the day while everyone selected is away |
 | Weekday comfort from | `09:00` | Start of the comfort hours Monday through Friday |
-| Weekend comfort from | `07:00` | Start of the comfort hours on Saturday and Sunday |
 | Weekday comfort until | `22:00` | End of the comfort hours Monday through Friday. Eco begins here, including if someone is home |
+| Weekend comfort from | `07:00` | Start of the comfort hours on Saturday and Sunday |
 | Weekend comfort until | `22:00` | End of the comfort hours on Saturday and Sunday |
 
 Target temperature, HVAC mode, manual hold, and manual position are restored after a restart. Auto reads the schedule and presence again before it moves the valve.

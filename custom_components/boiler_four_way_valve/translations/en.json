@@ -161,8 +161,8 @@
           "comfort_temp": "Comfort temperature",
           "eco_temp": "Eco temperature",
           "weekday_comfort_start": "Weekday comfort from",
-          "weekend_comfort_start": "Weekend comfort from",
           "weekday_comfort_end": "Weekday comfort until",
+          "weekend_comfort_start": "Weekend comfort from",
           "weekend_comfort_end": "Weekend comfort until"
         },
         "data_description": {
@@ -170,8 +170,8 @@
           "comfort_temp": "Target during the comfort hours while someone is home.",
           "eco_temp": "Target at night, and during the comfort hours while everyone selected is away.",
           "weekday_comfort_start": "When comfort hours begin Monday through Friday. Before this, auto uses eco.",
-          "weekend_comfort_start": "When comfort hours begin on Saturday and Sunday.",
           "weekday_comfort_end": "When comfort hours end Monday through Friday. Eco begins here, including if someone is still home.",
+          "weekend_comfort_start": "When comfort hours begin on Saturday and Sunday.",
           "weekend_comfort_end": "When comfort hours end on Saturday and Sunday."
         }
       }
@@ -253,8 +253,8 @@
           "comfort_temp": "Comfort temperature",
           "eco_temp": "Eco temperature",
           "weekday_comfort_start": "Weekday comfort from",
-          "weekend_comfort_start": "Weekend comfort from",
           "weekday_comfort_end": "Weekday comfort until",
+          "weekend_comfort_start": "Weekend comfort from",
           "weekend_comfort_end": "Weekend comfort until"
         },
         "data_description": {
@@ -262,8 +262,8 @@
           "comfort_temp": "Target during the comfort hours while someone is home.",
           "eco_temp": "Target at night, and during the comfort hours while everyone selected is away.",
           "weekday_comfort_start": "When comfort hours begin Monday through Friday. Before this, auto uses eco.",
-          "weekend_comfort_start": "When comfort hours begin on Saturday and Sunday.",
           "weekday_comfort_end": "When comfort hours end Monday through Friday. Eco begins here, including if someone is still home.",
+          "weekend_comfort_start": "When comfort hours begin on Saturday and Sunday.",
           "weekend_comfort_end": "When comfort hours end on Saturday and Sunday."
         }
       }

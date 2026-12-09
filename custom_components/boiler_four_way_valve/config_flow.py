@@ -221,12 +221,12 @@ AUTO_SCHEMA = vol.Schema(
             default=DEFAULT_WEEKDAY_COMFORT_START.isoformat(),
         ): selector.TimeSelector(),
         vol.Required(
-            CONF_WEEKEND_COMFORT_START,
-            default=DEFAULT_WEEKEND_COMFORT_START.isoformat(),
-        ): selector.TimeSelector(),
-        vol.Required(
             CONF_WEEKDAY_COMFORT_END,
             default=DEFAULT_WEEKDAY_COMFORT_END.isoformat(),
+        ): selector.TimeSelector(),
+        vol.Required(
+            CONF_WEEKEND_COMFORT_START,
+            default=DEFAULT_WEEKEND_COMFORT_START.isoformat(),
         ): selector.TimeSelector(),
         vol.Required(
             CONF_WEEKEND_COMFORT_END,
