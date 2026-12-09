@@ -111,8 +111,11 @@ from .const import (
     DEFAULT_POSITION_TOLERANCE,
     DOMAIN,
     PRESET_MANUAL,
+    SENSOR_HVAC_MODE,
     SENSOR_MAXIMUM_POSITION,
     SENSOR_OUTDOOR_OFFSET,
+    SENSOR_PRESENCE,
+    SENSOR_SCHEDULE,
     SENSOR_TEMPERATURE_OFFSET,
     STARTUP_SENSOR_GRACE_SECONDS,
 )
@@ -676,22 +679,25 @@ class BoilerFourWayValveClimate(ClimateEntity, RestoreEntity):
         presence, setpoint = self._presence_setpoint()
         if presence is not None:
             self._presence = presence
-        if self._hvac_mode != HVACMode.AUTO or setpoint is None:
-            return False
-        setpoint = self._clamp_setpoint(setpoint)
-        if self._target_temp == setpoint:
-            return False
-        self._target_temp = setpoint
-        if not self._comfort_period:
-            reason = "eco hours"
-        elif self._presence == PRESENCE_HOME:
-            reason = "someone is home during the comfort hours"
-        elif self._presence == PRESENCE_AWAY:
-            reason = "everyone is away"
-        else:
-            reason = "no people are selected, using the comfort temperature"
-        _LOGGER.info("Auto target is %s °C; %s", setpoint, reason)
-        return True
+        changed = False
+        if self._hvac_mode == HVACMode.AUTO and setpoint is not None:
+            setpoint = self._clamp_setpoint(setpoint)
+            if self._target_temp != setpoint:
+                self._target_temp = setpoint
+                changed = True
+                if not self._comfort_period:
+                    reason = "eco hours"
+                elif not self._person_entity_ids:
+                    reason = "no people are selected, using the comfort temperature"
+                elif self._presence == PRESENCE_HOME:
+                    reason = "someone is home during the comfort hours"
+                elif self._presence == PRESENCE_AWAY:
+                    reason = "everyone is away"
+                else:
+                    reason = "the selected people have no known location"
+                _LOGGER.info("Auto target is %s °C; %s", setpoint, reason)
+        self._publish_tracked()
+        return changed
 
     def _presence_setpoint(self) -> tuple[str | None, float | None]:
         """Return presence and the setpoint the schedule selects.
@@ -1043,12 +1049,13 @@ class BoilerFourWayValveClimate(ClimateEntity, RestoreEntity):
         self._last_outdoor_adjustment = adjustment
         self._publish_tracked()
 
-    def tracked_snapshot(self) -> dict[str, float | None]:
+    def tracked_snapshot(self) -> dict[str, float | str | None]:
         """Return the values recorded by the history sensors."""
         command = self._commanded_position
         if command is None:
             command = self._next_command
         calculated = self._calculated_position
+        mode = self._hvac_mode
         return {
             ATTR_CURRENT_COMMAND: None if command is None else float(command),
             ATTR_CALCULATED_POSITION: (
@@ -1057,6 +1064,9 @@ class BoilerFourWayValveClimate(ClimateEntity, RestoreEntity):
             SENSOR_TEMPERATURE_OFFSET: self._last_difference,
             SENSOR_OUTDOOR_OFFSET: self._last_outdoor_adjustment,
             SENSOR_MAXIMUM_POSITION: float(self._max_position),
+            SENSOR_HVAC_MODE: None if mode is None else str(mode),
+            SENSOR_PRESENCE: self._presence,
+            SENSOR_SCHEDULE: self._schedule,
         }
 
     def _publish_tracked(self) -> None:

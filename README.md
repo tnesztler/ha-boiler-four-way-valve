@@ -227,7 +227,9 @@ Target temperature, HVAC mode, manual hold, and manual position are restored aft
 
 The climate entity also reports `current_command` (the position last sent to the valve, or the one ready to send), `calculated_position` (the curve after the outdoor trim, before the deadband, the slow open, and the ceiling), `manual_position`, `temperature_difference`, `outdoor_temperature`, `outdoor_adjustment`, `presence` (`home` or `away`), `schedule` (`comfort` or `eco`), and `max_position`. `outdoor_temperature` stays on the entity for checks and is not drawn on the thermostat panel. `cover_position` is the position the main cover is reporting. `valve_position` is the same value as `current_command`.
 
-Five sensors record the same numbers so History and long-term statistics can graph them: **Current command**, **Calculated position**, **Temperature offset** (target minus indoor temperature), **Outdoor offset** (percent points added from the outdoor map), and **Maximum position**. Temperature offset is unknown while the indoor temperature is missing. Outdoor offset is unknown while the outdoor temperature is missing.
+Five sensors record the valve numbers so History and long-term statistics can graph them: **Current command**, **Calculated position**, **Temperature offset** (target minus indoor temperature), **Outdoor offset** (percent points added from the outdoor map), and **Maximum position**. Temperature offset is unknown while the indoor temperature is missing. Outdoor offset is unknown while the outdoor temperature is missing.
+
+**Mode**, **Presence**, and **Schedule** record the selected HVAC mode, whether anyone selected is home, and whether the comfort hours are open. Presence is Home when nobody was selected, because auto then treats the house as occupied. It is unknown while every selected person is unavailable.
 
 **Integration version** reports the installed version of this helper. The state stays the same until the integration is updated, so temperature history can be compared across releases.
 

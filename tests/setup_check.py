@@ -44,6 +44,9 @@ _ENTITIES: tuple[tuple[str, str | None], ...] = (
     ("sensor", "temperature_offset"),
     ("sensor", "outdoor_offset"),
     ("sensor", "maximum_position"),
+    ("sensor", "hvac_mode"),
+    ("sensor", "presence"),
+    ("sensor", "schedule"),
     ("sensor", "integration_version"),
 )
 _ERROR_LOGGERS = (

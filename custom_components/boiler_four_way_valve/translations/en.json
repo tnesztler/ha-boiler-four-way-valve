@@ -67,6 +67,28 @@
       },
       "integration_version": {
         "name": "Integration version"
+      },
+      "hvac_mode": {
+        "name": "Mode",
+        "state": {
+          "heat": "Heat",
+          "auto": "Auto",
+          "off": "Off"
+        }
+      },
+      "presence": {
+        "name": "Presence",
+        "state": {
+          "home": "Home",
+          "away": "Away"
+        }
+      },
+      "schedule": {
+        "name": "Schedule",
+        "state": {
+          "comfort": "Comfort",
+          "eco": "Eco"
+        }
       }
     }
   },

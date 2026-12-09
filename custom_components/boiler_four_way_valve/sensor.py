@@ -21,9 +21,12 @@ from .const import (
     ATTR_CURRENT_COMMAND,
     CONF_COVER_ENTITY_ID,
     DOMAIN,
+    SENSOR_HVAC_MODE,
     SENSOR_INTEGRATION_VERSION,
     SENSOR_MAXIMUM_POSITION,
     SENSOR_OUTDOOR_OFFSET,
+    SENSOR_PRESENCE,
+    SENSOR_SCHEDULE,
     SENSOR_TEMPERATURE_OFFSET,
 )
 from .device import device_info_for_cover
@@ -73,27 +76,33 @@ _KINDS: tuple[_SensorKind, ...] = (
     ),
 )
 
+_STATUS: tuple[tuple[str, list[str], str], ...] = (
+    (SENSOR_HVAC_MODE, ["heat", "auto", "off"], "mdi:thermostat"),
+    (SENSOR_PRESENCE, ["home", "away"], "mdi:home-account"),
+    (SENSOR_SCHEDULE, ["comfort", "eco"], "mdi:calendar-clock"),
+)
+
 
 class TrackedSensors:
     """Sensors updated together from the climate entity."""
 
     def __init__(self) -> None:
         """Initialize an empty group."""
-        self._sensors: dict[str, TrackedValveSensor] = {}
+        self._sensors: dict[str, TrackedValveSensor | TrackedStatusSensor] = {}
 
     @callback
-    def attach(self, key: str, sensor: TrackedValveSensor) -> None:
+    def attach(self, key: str, sensor: TrackedValveSensor | TrackedStatusSensor) -> None:
         """Register a sensor that is ready to publish."""
         self._sensors[key] = sensor
 
     @callback
-    def detach(self, key: str, sensor: TrackedValveSensor) -> None:
+    def detach(self, key: str, sensor: TrackedValveSensor | TrackedStatusSensor) -> None:
         """Drop a sensor that is being removed."""
         if self._sensors.get(key) is sensor:
             del self._sensors[key]
 
     @callback
-    def publish(self, values: dict[str, float | None]) -> None:
+    def publish(self, values: dict[str, float | str | None]) -> None:
         """Store each recorded value."""
         for key, sensor in self._sensors.items():
             sensor.set_native_value(values.get(key))
@@ -129,6 +138,16 @@ async def async_setup_entry(
                 version=str(integration.version or "0"),
                 device_info=device_info,
             )
+        ]
+        + [
+            TrackedStatusSensor(
+                entry_id=config_entry.entry_id,
+                key=key,
+                options=options,
+                icon=icon,
+                device_info=device_info,
+            )
+            for key, options, icon in _STATUS
         ]
     )
 
@@ -183,9 +202,72 @@ class TrackedValveSensor(SensorEntity):
         return self.hass.data[DOMAIN][self._entry_id]
 
     @callback
-    def set_native_value(self, value: float | None) -> None:
+    def set_native_value(self, value: float | str | None) -> None:
         """Record a new value. Missing values stay unknown."""
-        new = None if value is None else float(value)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            new = None
+        else:
+            new = float(value)
+        if self._attr_native_value == new:
+            return
+        self._attr_native_value = new
+        if self.hass is not None:
+            self.async_write_ha_state()
+
+
+class TrackedStatusSensor(SensorEntity):
+    """Mode, presence, or schedule recorded for history."""
+
+    _attr_has_entity_name = True
+    _attr_should_poll = False
+    _attr_device_class = SensorDeviceClass.ENUM
+
+    def __init__(
+        self,
+        entry_id: str,
+        key: str,
+        options: list[str],
+        icon: str,
+        device_info: DeviceInfo | None,
+    ) -> None:
+        """Initialize the sensor."""
+        self._entry_id = entry_id
+        self._key = key
+        self._attr_unique_id = f"{entry_id}_{key}"
+        self._attr_translation_key = key
+        self._attr_options = options
+        self._attr_icon = icon
+        self._attr_device_info = device_info
+        self._attr_native_value = None
+
+    async def async_added_to_hass(self) -> None:
+        """Show the latest status once the climate entity has one."""
+        await super().async_added_to_hass()
+        runtime = self._runtime()
+        if runtime.tracked is not None:
+            runtime.tracked.attach(self._key, self)
+        self.async_on_remove(self._detach)
+        climate = runtime.climate
+        if climate is not None:
+            self.set_native_value(climate.tracked_snapshot().get(self._key))
+
+    @callback
+    def _detach(self) -> None:
+        """Drop this sensor from the shared group on unload."""
+        data = self.hass.data.get(DOMAIN, {})
+        runtime = data.get(self._entry_id)
+        if runtime is not None and runtime.tracked is not None:
+            runtime.tracked.detach(self._key, self)
+
+    def _runtime(self) -> ValveRuntime:
+        """Return the shared state for this helper."""
+        return self.hass.data[DOMAIN][self._entry_id]
+
+    @callback
+    def set_native_value(self, value: float | str | None) -> None:
+        """Record one of the allowed states. Anything else stays unknown."""
+        allowed = self.options or []
+        new = value if isinstance(value, str) and value in allowed else None
         if self._attr_native_value == new:
             return
         self._attr_native_value = new

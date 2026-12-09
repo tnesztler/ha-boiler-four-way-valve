@@ -771,9 +771,9 @@ class AutoScheduleTests(unittest.TestCase):
             None, comfort=20, eco=17, comfort_period=False
         )
         self.assertEqual(day, 20)
-        self.assertIsNone(day_presence)
+        self.assertEqual(day_presence, "home")
         self.assertEqual(night, 17)
-        self.assertIsNone(night_presence)
+        self.assertEqual(night_presence, "home")
 
     def test_clock_strings_parse(self) -> None:
         self.assertEqual(mapping.parse_clock("06:00:00", mapping.time(0, 0)), mapping.time(6, 0))

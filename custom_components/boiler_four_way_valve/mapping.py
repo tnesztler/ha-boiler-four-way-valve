@@ -386,9 +386,10 @@ def auto_setpoint(
     home. During those hours, anyone home selects comfort and every known
     person away selects eco. Unknown people during the comfort hours keep
     the current target. ``people`` is ``None`` when nobody was selected:
-    the schedule then uses comfort by day and eco at night.
+    the house counts as occupied, so the schedule uses comfort by day and
+    eco at night.
     """
-    presence = None if people is None else _presence(people)
+    presence = PRESENCE_HOME if people is None else _presence(people)
     if not comfort_period:
         return eco, presence
     if people is None or presence == PRESENCE_HOME:
